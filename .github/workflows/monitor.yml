@@ -33,6 +33,9 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # No dependencies to cache.
+          enable-cache: false
 
       - name: Run unit tests
         run: uv run --python 3.12 -m unittest -v monitor_field_test
