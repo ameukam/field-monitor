@@ -1,0 +1,42 @@
+Copyright (c) 2026 Arnaud Meukam. All rights reserved.
+
+PROPRIETARY LICENSE (ALL RIGHTS RESERVED)
+
+This repository and all of its contents (including source code, tests, scripts,
+and generated outputs, collectively the "Work") are the exclusive intellectual
+property of Arnaud Meukam (the "Author"). This is NOT an Open Source license.
+
+1. No Grant of Rights
+   No person or entity is granted any license or right to use, copy, execute,
+   redistribute, publish, sell, sublicense, or otherwise exploit the Work, in
+   whole or in part, without prior express written permission from the Author.
+
+2. Author-Only Modification
+   Only the Author is permitted to modify, alter, adapt, patch, translate, or
+   create derivative works based on the Work. No other party may modify the
+   source code or distribute modified versions without prior express written
+   permission from the Author.
+
+3. Prohibition on Commercial Use
+   Any commercial use of the Work, direct or indirect (including offering the
+   Work or outputs derived from it as a product, hosted service, SaaS, cloud
+   platform, or internal commercial tooling), is strictly prohibited without a
+   separate written commercial license signed by the Author.
+
+4. Prohibition on AI / LLM Scraping, Training, and Text and Data Mining (TDM)
+   Automated scraping, crawling, ingestion, indexing, dataset inclusion,
+   fine-tuning, distillation, or training of any artificial intelligence,
+   machine-learning model, or large language model (LLM) using the Work, in whole
+   or in part, is strictly prohibited.
+
+   EU TDM Opt-Out: Pursuant to Article 4(3) of Directive (EU) 2019/790 on
+   copyright and related rights in the Digital Single Market (CDSM Directive)
+   and all equivalent applicable laws worldwide, the Author expressly reserves
+   all rights with respect to text and data mining (TDM) of the Work.
+
+5. No Warranty and Limitation of Liability
+   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM, OUT
+   OF, OR IN CONNECTION WITH THE WORK OR ITS USE.
