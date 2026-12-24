@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
@@ -49,15 +49,14 @@ jobs:
             --days "${DAYS}" \
             --max-per-source "${MAX_PER_SOURCE}" \
             --seen-dir digests \
-            --strict \
             --out "digests/${DATE}.md"
-          cat "digests/${DATE}.md" >> "${GITHUB_STEP_SUMMARY}"
+          cat "digests/${DATE}"*.md >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload digest artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: field-digest-${{ github.run_id }}
-          path: digests/${{ env.DATE }}.md
+          path: digests/${{ env.DATE }}*.md
           retention-days: 90
 
       - name: Open digest pull request
@@ -75,4 +74,9 @@ jobs:
           gh pr create \
             --title "Field Monitor Digest (${DATE})" \
             --label "digest" \
-            --body "Review \`digests/${DATE}.md\`: delete the lines you reject, add anything missing, then merge to keep the rest. Leave \`digests/*.seen\` untouched: it lists every URL in this digest so that rejected lines do not come back. Closing without merging puts everything still inside the lookback window into the next digest."
+            --body "Review \`digests/${DATE}.md\` (issues, pull requests, CVEs) and \`digests/${DATE}-papers.md\`: delete the lines you reject, add anything missing, then merge to keep the rest. Leave \`digests/*.seen\` untouched: it lists every URL in this digest so that rejected lines do not come back. Closing without merging puts everything still inside the lookback window into the next digest."
+
+      # Runs after the pull request so a failing watch is reviewed there and still turns the run red.
+      - name: Fail on source errors
+        run: |
+          ! grep '^- \*\*\[ERROR\]\*\*' "digests/${DATE}"*.md

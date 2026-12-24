@@ -67,24 +67,28 @@ class MonitorFieldTests(unittest.TestCase):
         self.assertEqual(items[0].title, "Sandbox Isolation on K8s")
         self.assertEqual(items[0].detail, "Jane Doe | USENIX")
 
-    def test_parse_github_commits_truncates_sha_and_subject(self) -> None:
-        commits = [
-            {
-                "sha": "0123456789abcdef",
-                "html_url": "https://github.com/kubernetes/kubernetes/commit/0123456789",
-                "commit": {
-                    "committer": {"date": "2026-12-18T10:00:00Z"},
-                    "message": "Fix empty JSONPatch reserialize\n\nBody text",
+    def test_parse_github_issues_tells_pull_requests_from_issues(self) -> None:
+        payload = {
+            "items": [
+                {
+                    "number": 7,
+                    "title": "Fix empty  JSONPatch",
+                    "html_url": "https://github.com/kubernetes/kubernetes/pull/7",
+                    "created_at": "2026-12-18T10:00:00Z",
+                    "pull_request": {},
                 },
-            }
-        ]
-        items = mf.parse_github_commits(commits, "kubernetes/kubernetes", "MAP")
-        self.assertEqual(len(items), 1)
+                {
+                    "number": 8,
+                    "title": "MAP panics",
+                    "html_url": "https://github.com/kubernetes/kubernetes/issues/8",
+                    "created_at": "2026-12-19T10:00:00Z",
+                },
+            ]
+        }
+        items = mf.parse_github_issues(payload, "kubernetes/kubernetes", "MAP")
+        self.assertEqual(items[0].title, "kubernetes/kubernetes#7: Fix empty JSONPatch")
         self.assertEqual(items[0].date, "2026-12-18")
-        self.assertEqual(
-            items[0].title,
-            "kubernetes/kubernetes@0123456789: Fix empty JSONPatch reserialize",
-        )
+        self.assertEqual([it.detail for it in items], ["PR, MAP", "Issue, MAP"])
 
     def test_parse_k8s_cves_filters_window(self) -> None:
         payload = {
@@ -108,23 +112,6 @@ class MonitorFieldTests(unittest.TestCase):
         self.assertEqual(items[0].date, "2026-12-19")
         self.assertIn("CVE-2026-99999", items[0].title)
 
-    def test_parse_github_releases_filters_window_and_flags_prerelease(self) -> None:
-        releases = [
-            {
-                "tag_name": "v1.39.0-beta.0",
-                "published_at": "2026-12-20T10:00:00Z",
-                "html_url": "https://github.com/kubernetes/kubernetes/releases/tag/v1.39.0-beta.0",
-                "prerelease": True,
-            },
-            {"tag_name": "v1.38.0", "published_at": "2026-11-16T10:00:00Z"},
-        ]
-        items = mf.parse_github_releases(
-            releases, "kubernetes/kubernetes", "Kubernetes", self.cutoff
-        )
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].title, "kubernetes/kubernetes v1.39.0-beta.0")
-        self.assertEqual(items[0].detail, "Kubernetes, pre-release")
-
     def test_fetch_watches_keeps_items_when_one_watch_fails(self) -> None:
         def fetch_one(repo: str, label: str) -> list[mf.Item]:
             if repo == "gone/repo":
@@ -139,28 +126,28 @@ class MonitorFieldTests(unittest.TestCase):
 
     def test_seen_dir_suppresses_urls_from_earlier_runs(self) -> None:
         paper = mf.Item(date="2026-12-20", title="Paper", url="https://arxiv.org/abs/1")
-        commit = mf.Item(date="2026-12-21", title="Commit", url="https://github.com/c/1")
+        issue = mf.Item(date="2026-12-21", title="Issue", url="https://github.com/c/1")
         none = mock.Mock(return_value=[])
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(mf, "fetch_arxiv", return_value=[paper]),
             mock.patch.object(mf, "fetch_openalex", none),
             mock.patch.object(mf, "fetch_k8s_cves", none),
-            mock.patch.object(mf, "fetch_github_releases", return_value=([], [])),
-            mock.patch.object(mf, "fetch_github_commits") as commits,
+            mock.patch.object(mf, "fetch_github_issues") as issues,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             out = Path(tmp) / "digest.md"
             argv = ["--seen-dir", tmp, "--out", str(out), "--strict"]
-            commits.return_value = ([], [])
+            issues.return_value = ([], [])
             self.assertEqual(mf.main(argv), 0)
-            self.assertIn("[Paper](https://arxiv.org/abs/1)", out.read_text())
+            papers = Path(tmp) / "digest-papers.md"
+            self.assertIn("[Paper](https://arxiv.org/abs/1)", papers.read_text())
+            self.assertNotIn("Paper", out.read_text())
 
-            commits.return_value = ([commit], [])
+            issues.return_value = ([issue], [])
             self.assertEqual(mf.main(argv), 0)
-            second = out.read_text()
-            self.assertNotIn("Paper", second)
-            self.assertIn("[Commit](https://github.com/c/1)", second)
+            self.assertNotIn("[Paper]", papers.read_text())
+            self.assertIn("[Issue](https://github.com/c/1)", out.read_text())
             (seen_file,) = Path(tmp).glob("*.seen")
             self.assertEqual(
                 seen_file.read_text().split(),

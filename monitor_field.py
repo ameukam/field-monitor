@@ -5,14 +5,14 @@
 # ///
 """Prior-art and upstream-drift watcher for the out-of-tree Node API paper and 2027 OSS work.
 
-Queries five public sources concurrently (no API keys required; optional
-GITHUB_TOKEN raises GitHub's rate limit) and prints a Markdown digest covering
+Queries four public sources concurrently (no API keys required, but GitHub's
+search API allows 10 requests a minute without GITHUB_TOKEN and 30 with it, so
+set the token to cover every watch) and prints a Markdown digest covering
 the last --days days:
   1. arXiv (cs.CR, cs.DC, cs.OS, cs.SE, cs.NI, cs.PF, cs.LO)
   2. OpenAlex scholarly works
-  3. Upstream GitHub commits on watched repositories and paths
-  4. Upstream GitHub releases of watched projects
-  5. Kubernetes Official CVE JSON feed
+  3. New upstream GitHub issues and pull requests matching watched searches
+  4. Kubernetes Official CVE JSON feed
 """
 
 from __future__ import annotations
@@ -55,95 +55,25 @@ OPENALEX_QUERIES = [
     "kubernetes cluster manager scalability serverless scheduling",
 ]
 
-GITHUB_WATCH_PATHS: list[tuple[str, str, str]] = [
-    (
-        "kubernetes/kubernetes",
-        "staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/mutating",
-        "MAP json_patch.go & dispatcher.go (Defects #3, #6)",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/customresource_handler.go",
-        "CRD Protobuf panic & wrong-kind bypass (Defects #1, #2)",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "pkg/registry/core/node/strategy.go",
-        "core/v1.Node strategy & dropDisabledFields (Defect #4)",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "staging/src/k8s.io/apimachinery/pkg/api/resource",
-        "ParseQuantity longitudinal tracking",
-    ),
-    (
-        "google/cel-go",
-        "common/types/list.go",
-        "MaybeSliceList .slice()/.reverse() (Defect #5)",
-    ),
-    (
-        "google/cel-go",
-        "ext",
-        "CEL ext (.distinct() quadratic cost)",
-    ),
-    (
-        "google/cel-go",
-        "interpreter/runtimecost.go",
-        "CostTracker longitudinal tracking",
-    ),
-    (
-        "kubernetes/enhancements",
-        "keps/sig-api-machinery",
-        "SIG API Machinery KEPs (KEP-5793, CBOR, WatchList)",
-    ),
-    (
-        "kubernetes/enhancements",
-        "keps/sig-auth",
-        "SIG Auth KEPs (NodeAuthorizer, admission)",
-    ),
-    (
-        "kubernetes/enhancements",
-        "keps/sig-node",
-        "SIG Node KEPs (KEP-5683, userns, sandboxes)",
-    ),
-    (
-        "kubernetes/enhancements",
-        "keps/sig-apps/4443-configurable-pod-failure-policy-reasons",
-        "KEP-4443 pod failure policy reasons (Beta graduation)",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "pkg/controller/job",
-        "Job controller (KEP-4443 implementation)",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "pkg/controller/endpointslice",
-        "EndpointSlice controller (reconciliation verification subject)",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "staging/src/k8s.io/endpointslice",
-        "EndpointSlice reconciler library",
-    ),
-    (
-        "kubernetes/kubernetes",
-        "pkg/kubelet/lifecycle",
-        "kubelet pod admission handlers (shared node admission)",
-    ),
-    ("kubernetes/kops", "upup/pkg/fi/cloudup/gce", "kOps GCE cloudup tasks"),
-    ("kubernetes/kops", "pkg/model/gcemodel", "kOps GCE model"),
-    (
-        "kubernetes-sigs/gateway-api",
-        "conformance",
-        "Gateway API conformance suite (out-of-tree API contract model)",
-    ),
-    (
-        "kubernetes-sigs/controller-runtime",
-        "pkg/envtest",
-        "envtest (controller integration test harness)",
-    ),
-    # An empty path watches the whole repository.
+# (repository, extra GitHub search terms or "" for the whole repository, label).
+# Keep under 30 entries: the search API allows 30 requests a minute.
+GITHUB_WATCH_ISSUES: list[tuple[str, str, str]] = [
+    ("kubernetes/kubernetes", "MutatingAdmissionPolicy", "Mutating admission policy"),
+    ("kubernetes/kubernetes", "label:area/custom-resources", "CRD handling"),
+    ("kubernetes/kubernetes", '"server-side apply"', "Server-side apply"),
+    ("kubernetes/kubernetes", "podFailurePolicy", "Pod failure policy (KEP-4443)"),
+    ("kubernetes/kubernetes", "EndpointSlice in:title", "EndpointSlice reconciliation"),
+    ("kubernetes/kubernetes", "kubelet admission in:title", "kubelet pod admission"),
+    ("google/cel-go", "", "cel-go"),
+    ("kubernetes/enhancements", "label:sig/api-machinery", "SIG API Machinery KEPs"),
+    ("kubernetes/enhancements", "label:sig/auth", "SIG Auth KEPs"),
+    ("kubernetes/enhancements", "label:sig/node", "SIG Node KEPs"),
+    ("kubernetes/enhancements", "KEP-4443", "KEP-4443 Beta graduation"),
+    ("kubernetes/kops", "gce in:title", "kOps on GCE"),
+    ("kubernetes-sigs/gateway-api", "conformance in:title", "Gateway API conformance"),
+    ("kubernetes-sigs/controller-runtime", "envtest", "envtest"),
+    ("kubernetes-sigs/agent-sandbox", "microvm", "agent-sandbox microVM backends"),
+    ("kubernetes-sigs/crdify", "", "crdify (CRD compatibility checks)"),
     ("kubernetes/registry.k8s.io", "", "registry.k8s.io"),
     (
         "gke-labs/gateway-api-reference-implementation",
@@ -154,22 +84,6 @@ GITHUB_WATCH_PATHS: list[tuple[str, str, str]] = [
     ("tgoodwin/kamera", "", "Kamera controller verification (prior art)"),
     ("anvil-verifier/anvil", "", "Anvil verified controllers (prior art)"),
     ("ai-on-gke/agent-infra-benchmarking", "", "Agent sandbox benchmarking"),
-]
-
-GITHUB_WATCH_RELEASES: list[tuple[str, str]] = [
-    ("kubernetes/kubernetes", "Kubernetes"),
-    ("kubernetes/kops", "kOps"),
-    ("kubernetes-sigs/agent-sandbox", "agent-sandbox"),
-    ("kubernetes-sigs/gateway-api", "Gateway API"),
-    ("kubernetes-sigs/karpenter", "Karpenter"),
-    ("kubernetes-sigs/crdify", "crdify (CRD compatibility checks)"),
-    ("kata-containers/kata-containers", "Kata Containers"),
-    ("firecracker-microvm/firecracker", "Firecracker"),
-    ("cloud-hypervisor/cloud-hypervisor", "Cloud Hypervisor"),
-    ("kubevirt/kubevirt", "KubeVirt"),
-    ("containerd/containerd", "containerd"),
-    ("etcd-io/etcd", "etcd"),
-    ("tlaplus/tlaplus", "TLA+ tools"),
 ]
 
 K8S_CVE_FEED_URL = (
@@ -317,59 +231,28 @@ def fetch_openalex(cutoff: datetime, limit: int) -> list[Item]:
     return items[:limit]
 
 
-def parse_github_commits(
-    commits: list[dict], repo: str, label: str
-) -> list[Item]:
+def parse_github_issues(payload: dict, repo: str, label: str) -> list[Item]:
     out: list[Item] = []
-    for c in commits:
-        sha = (c.get("sha") or "")[:10]
-        commit_obj = c.get("commit") or {}
-        date_raw = ((commit_obj.get("committer") or {}).get("date") or "") or (
-            (commit_obj.get("author") or {}).get("date") or ""
-        )
-        date_str = parse_iso_utc(date_raw).strftime("%Y-%m-%d") if date_raw else "unknown"
-        subject = (commit_obj.get("message") or "").splitlines()[0].strip()
-        url = c.get("html_url") or f"https://github.com/{repo}/commit/{sha}"
+    for issue in payload.get("items", []):
+        kind = "PR" if "pull_request" in issue else "Issue"
+        title = " ".join((issue.get("title") or "").split())
         out.append(
             Item(
-                date=date_str,
-                title=f"{repo}@{sha}: {subject}",
-                url=url,
-                detail=label,
+                date=parse_iso_utc(issue["created_at"]).strftime("%Y-%m-%d"),
+                title=f"{repo}#{issue['number']}: {title}",
+                url=issue["html_url"],
+                detail=f"{kind}, {label}",
             )
         )
     return out
 
 
-def parse_github_releases(
-    releases: list[dict], repo: str, label: str, cutoff: datetime
-) -> list[Item]:
-    out: list[Item] = []
-    for r in releases:
-        pub = r.get("published_at") or ""
-        if not pub:
-            continue
-        dt = parse_iso_utc(pub)
-        if dt < cutoff:
-            continue
-        tag = r.get("tag_name") or ""
-        out.append(
-            Item(
-                date=dt.strftime("%Y-%m-%d"),
-                title=f"{repo} {tag}",
-                url=r.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}",
-                detail=f"{label}, pre-release" if r.get("prerelease") else label,
-            )
-        )
-    return out
-
-
-def github_json(endpoint: str, params: dict[str, str]) -> list[dict]:
+def github_json(endpoint: str, params: dict[str, str]) -> dict:
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    url = f"https://api.github.com/repos/{endpoint}?{urllib.parse.urlencode(params)}"
+    url = f"https://api.github.com/{endpoint}?{urllib.parse.urlencode(params)}"
     return json.loads(http_get(url, headers=headers))
 
 
@@ -391,24 +274,20 @@ def fetch_watches(
     return items, [err for _, err in results if err]
 
 
-def fetch_github_commits(cutoff: datetime) -> tuple[list[Item], list[str]]:
-    since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+def fetch_github_issues(cutoff: datetime) -> tuple[list[Item], list[str]]:
+    """Issues and pull requests created in the window, up to 10 per watch."""
+    created = f"created:>={cutoff.strftime('%Y-%m-%d')}"
 
-    def commits(repo: str, path: str, label: str) -> list[Item]:
-        params = {"since": since, "per_page": "5"}
-        if path:
-            params["path"] = path
-        return parse_github_commits(github_json(f"{repo}/commits", params), repo, label)
+    def search(repo: str, terms: str, label: str) -> list[Item]:
+        params = {
+            "q": f"repo:{repo} {terms} {created}",
+            "sort": "created",
+            "order": "desc",
+            "per_page": "10",
+        }
+        return parse_github_issues(github_json("search/issues", params), repo, label)
 
-    return fetch_watches(GITHUB_WATCH_PATHS, commits)
-
-
-def fetch_github_releases(cutoff: datetime) -> tuple[list[Item], list[str]]:
-    def releases(repo: str, label: str) -> list[Item]:
-        data = github_json(f"{repo}/releases", {"per_page": "10"})
-        return parse_github_releases(data, repo, label, cutoff)
-
-    return fetch_watches(GITHUB_WATCH_RELEASES, releases)
+    return fetch_watches(GITHUB_WATCH_ISSUES, search)
 
 
 def parse_k8s_cves(payload: dict, cutoff: datetime) -> list[Item]:
@@ -459,8 +338,8 @@ def render_section(heading: str, items: list[Item], errors: list[str] | None = N
 
 def build_report(
     days: int, limit: int, seen: Collection[str] = ()
-) -> tuple[str, list[str], int, int]:
-    """Return the digest, its item URLs, failed source count and source count."""
+) -> tuple[dict[str, str], list[str], int, int]:
+    """Return digests by file group ("" is the main file), item URLs, failed and total source counts."""
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     header = (
@@ -468,37 +347,38 @@ def build_report(
         f"- **Generated (UTC):** {now.strftime('%Y-%m-%d %H:%M:%SZ')}\n"
         f"- **Window:** last {days} days (since {cutoff.strftime('%Y-%m-%d')})\n\n"
     )
-    sections: list[str] = [header]
+    sections: dict[str, list[str]] = {}
     urls: list[str] = []
     source_failures = 0
 
     sources = [
-        ("1. arXiv Preprints", lambda: (fetch_arxiv(cutoff, limit), [])),
-        ("2. OpenAlex Scholarly Works", lambda: (fetch_openalex(cutoff, limit), [])),
-        ("3. Upstream GitHub Commits (Watched Paths)", lambda: fetch_github_commits(cutoff)),
-        ("4. Upstream GitHub Releases", lambda: fetch_github_releases(cutoff)),
-        ("5. Kubernetes Official CVE Feed", lambda: (fetch_k8s_cves(cutoff, limit), [])),
+        ("papers", "arXiv Preprints", lambda: (fetch_arxiv(cutoff, limit), [])),
+        ("papers", "OpenAlex Scholarly Works", lambda: (fetch_openalex(cutoff, limit), [])),
+        ("", "Upstream GitHub Issues and Pull Requests", lambda: fetch_github_issues(cutoff)),
+        ("", "Kubernetes Official CVE Feed", lambda: (fetch_k8s_cves(cutoff, limit), [])),
     ]
     with ThreadPoolExecutor(len(sources)) as pool:
-        futures = [pool.submit(fn) for _, fn in sources]
-    for (name, _), future in zip(sources, futures):
+        futures = [pool.submit(fn) for _, _, fn in sources]
+    for (group, name, _), future in zip(sources, futures):
+        group_sections = sections.setdefault(group, [header])
         try:
             items, errs = future.result()
             items = [it for it in items if it.url not in seen]
             urls.extend(it.url for it in items if it.url)
             if errs:
                 source_failures += 1
-            sections.append(render_section(name, items, errs))
+            group_sections.append(render_section(name, items, errs))
         except Exception as exc:
             source_failures += 1
-            sections.append(render_section(name, [], [str(exc)]))
+            group_sections.append(render_section(name, [], [str(exc)]))
 
-    return "\n".join(sections), urls, source_failures, len(sources)
+    reports = {group: "\n".join(parts) for group, parts in sections.items()}
+    return reports, urls, source_failures, len(sources)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Monitor arXiv, OpenAlex, upstream GitHub commits and releases, and K8s CVEs."
+        description="Monitor arXiv, OpenAlex, upstream GitHub issues and pull requests, and K8s CVEs."
     )
     parser.add_argument(
         "--days", type=int, default=30, help="Lookback window in days (default: 30)"
@@ -507,8 +387,8 @@ def main(argv: list[str] | None = None) -> int:
         "--max-per-source",
         type=int,
         default=15,
-        help="Maximum entries per source (default: 15); GitHub sources instead "
-        "keep up to 5 commits per watched path and every release in the window",
+        help="Maximum entries per source (default: 15); the GitHub source instead "
+        "keeps up to 10 issues and pull requests per watch",
     )
     parser.add_argument(
         "--seen-dir",
@@ -518,7 +398,11 @@ def main(argv: list[str] | None = None) -> int:
         "this run's URLs in <date>.seen",
     )
     parser.add_argument(
-        "--out", type=Path, default=None, help="Optional output Markdown file path"
+        "--out",
+        type=Path,
+        default=None,
+        help="Optional output Markdown file path (issues, pull requests and CVEs); "
+        "papers go to <stem>-papers next to it",
     )
     parser.add_argument(
         "--strict",
@@ -536,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         args.seen_dir.mkdir(parents=True, exist_ok=True)
         for path in args.seen_dir.glob("*.seen"):
             seen.update(path.read_text(encoding="utf-8").split())
-    report, urls, failures, total = build_report(args.days, args.max_per_source, seen)
+    reports, urls, failures, total = build_report(args.days, args.max_per_source, seen)
     if args.seen_dir is not None:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         # Append: a second run on the same day must not forget the first run's URLs.
@@ -544,10 +428,12 @@ def main(argv: list[str] | None = None) -> int:
             f.writelines(f"{url}\n" for url in urls)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(report, encoding="utf-8")
-        print(f"Wrote {args.out} ({len(report)} bytes, source_errors={failures})")
+        for group, report in reports.items():
+            path = args.out.with_stem(f"{args.out.stem}-{group}") if group else args.out
+            path.write_text(report, encoding="utf-8")
+            print(f"Wrote {path} ({len(report)} bytes, source_errors={failures})")
     else:
-        print(report, end="")
+        print("\n".join(reports.values()), end="")
 
     if args.strict and failures > 0:
         return 1
