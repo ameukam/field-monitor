@@ -154,13 +154,15 @@ class MonitorFieldTests(unittest.TestCase):
             argv = ["--seen-dir", tmp, "--out", str(out), "--strict"]
             commits.return_value = ([], [])
             self.assertEqual(mf.main(argv), 0)
-            self.assertIn("[Paper](https://arxiv.org/abs/1)", out.read_text())
+            papers = Path(tmp) / "digest-papers.md"
+            self.assertIn("[Paper](https://arxiv.org/abs/1)", papers.read_text())
+            self.assertNotIn("Paper", out.read_text())
+            self.assertIn("Releases", (Path(tmp) / "digest-releases.md").read_text())
 
             commits.return_value = ([commit], [])
             self.assertEqual(mf.main(argv), 0)
-            second = out.read_text()
-            self.assertNotIn("Paper", second)
-            self.assertIn("[Commit](https://github.com/c/1)", second)
+            self.assertNotIn("[Paper]", papers.read_text())
+            self.assertIn("[Commit](https://github.com/c/1)", out.read_text())
             (seen_file,) = Path(tmp).glob("*.seen")
             self.assertEqual(
                 seen_file.read_text().split(),

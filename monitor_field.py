@@ -459,8 +459,8 @@ def render_section(heading: str, items: list[Item], errors: list[str] | None = N
 
 def build_report(
     days: int, limit: int, seen: Collection[str] = ()
-) -> tuple[str, list[str], int, int]:
-    """Return the digest, its item URLs, failed source count and source count."""
+) -> tuple[dict[str, str], list[str], int, int]:
+    """Return digests by file group ("" is the main file), item URLs, failed and total source counts."""
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     header = (
@@ -468,32 +468,34 @@ def build_report(
         f"- **Generated (UTC):** {now.strftime('%Y-%m-%d %H:%M:%SZ')}\n"
         f"- **Window:** last {days} days (since {cutoff.strftime('%Y-%m-%d')})\n\n"
     )
-    sections: list[str] = [header]
+    sections: dict[str, list[str]] = {}
     urls: list[str] = []
     source_failures = 0
 
     sources = [
-        ("1. arXiv Preprints", lambda: (fetch_arxiv(cutoff, limit), [])),
-        ("2. OpenAlex Scholarly Works", lambda: (fetch_openalex(cutoff, limit), [])),
-        ("3. Upstream GitHub Commits (Watched Paths)", lambda: fetch_github_commits(cutoff)),
-        ("4. Upstream GitHub Releases", lambda: fetch_github_releases(cutoff)),
-        ("5. Kubernetes Official CVE Feed", lambda: (fetch_k8s_cves(cutoff, limit), [])),
+        ("papers", "arXiv Preprints", lambda: (fetch_arxiv(cutoff, limit), [])),
+        ("papers", "OpenAlex Scholarly Works", lambda: (fetch_openalex(cutoff, limit), [])),
+        ("", "Upstream GitHub Commits (Watched Paths)", lambda: fetch_github_commits(cutoff)),
+        ("releases", "Upstream GitHub Releases", lambda: fetch_github_releases(cutoff)),
+        ("", "Kubernetes Official CVE Feed", lambda: (fetch_k8s_cves(cutoff, limit), [])),
     ]
     with ThreadPoolExecutor(len(sources)) as pool:
-        futures = [pool.submit(fn) for _, fn in sources]
-    for (name, _), future in zip(sources, futures):
+        futures = [pool.submit(fn) for _, _, fn in sources]
+    for (group, name, _), future in zip(sources, futures):
+        group_sections = sections.setdefault(group, [header])
         try:
             items, errs = future.result()
             items = [it for it in items if it.url not in seen]
             urls.extend(it.url for it in items if it.url)
             if errs:
                 source_failures += 1
-            sections.append(render_section(name, items, errs))
+            group_sections.append(render_section(name, items, errs))
         except Exception as exc:
             source_failures += 1
-            sections.append(render_section(name, [], [str(exc)]))
+            group_sections.append(render_section(name, [], [str(exc)]))
 
-    return "\n".join(sections), urls, source_failures, len(sources)
+    reports = {group: "\n".join(parts) for group, parts in sections.items()}
+    return reports, urls, source_failures, len(sources)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -518,7 +520,11 @@ def main(argv: list[str] | None = None) -> int:
         "this run's URLs in <date>.seen",
     )
     parser.add_argument(
-        "--out", type=Path, default=None, help="Optional output Markdown file path"
+        "--out",
+        type=Path,
+        default=None,
+        help="Optional output Markdown file path (commits and CVEs); papers and "
+        "releases go to <stem>-papers and <stem>-releases next to it",
     )
     parser.add_argument(
         "--strict",
@@ -536,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         args.seen_dir.mkdir(parents=True, exist_ok=True)
         for path in args.seen_dir.glob("*.seen"):
             seen.update(path.read_text(encoding="utf-8").split())
-    report, urls, failures, total = build_report(args.days, args.max_per_source, seen)
+    reports, urls, failures, total = build_report(args.days, args.max_per_source, seen)
     if args.seen_dir is not None:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         # Append: a second run on the same day must not forget the first run's URLs.
@@ -544,10 +550,12 @@ def main(argv: list[str] | None = None) -> int:
             f.writelines(f"{url}\n" for url in urls)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(report, encoding="utf-8")
-        print(f"Wrote {args.out} ({len(report)} bytes, source_errors={failures})")
+        for group, report in reports.items():
+            path = args.out.with_stem(f"{args.out.stem}-{group}") if group else args.out
+            path.write_text(report, encoding="utf-8")
+            print(f"Wrote {path} ({len(report)} bytes, source_errors={failures})")
     else:
-        print(report, end="")
+        print("\n".join(reports.values()), end="")
 
     if args.strict and failures > 0:
         return 1
