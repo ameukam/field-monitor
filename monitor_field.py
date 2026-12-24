@@ -73,6 +73,21 @@ GITHUB_WATCH_ISSUES: list[tuple[str, str, str]] = [
     ("kubernetes-sigs/gateway-api", "conformance in:title", "Gateway API conformance"),
     ("kubernetes-sigs/controller-runtime", "envtest", "envtest"),
     ("kubernetes-sigs/agent-sandbox", "microvm", "agent-sandbox microVM backends"),
+    (
+        "kata-containers/kata-containers",
+        "firecracker OR cloud-hypervisor OR microvm",
+        "Kata microVM hypervisors",
+    ),
+    (
+        "firecracker-microvm/firecracker",
+        "snapshot OR memory OR balloon OR hotplug",
+        "Firecracker snapshots and memory",
+    ),
+    (
+        "cloud-hypervisor/cloud-hypervisor",
+        "snapshot OR balloon OR hotplug",
+        "Cloud Hypervisor snapshots and memory",
+    ),
     ("kubernetes-sigs/crdify", "", "crdify (CRD compatibility checks)"),
     ("kubernetes/registry.k8s.io", "", "registry.k8s.io"),
     (
