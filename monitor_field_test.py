@@ -305,6 +305,44 @@ class MonitorFieldTests(unittest.TestCase):
             )
             self.assertNotIn("pull/6570", out.read_text())
 
+    def test_legacy_raw_seen_urls_suppress_canonical_aliases(self) -> None:
+        v2_from_v1 = monitor_field.Item(
+            date="2026-12-22",
+            title="Legacy Paper One",
+            url="https://arxiv.org/abs/2612.35218v2",
+        )
+        abs_from_doi = monitor_field.Item(
+            date="2026-12-22",
+            title="Legacy Paper Two",
+            url="https://arxiv.org/abs/2612.99999v1",
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(
+                monitor_field,
+                "fetch_arxiv",
+                return_value=[v2_from_v1, abs_from_doi],
+            ),
+            mock.patch.object(
+                monitor_field, "fetch_openalex", return_value=([], [])
+            ),
+            mock.patch.object(monitor_field, "fetch_k8s_cves", return_value=[]),
+            mock.patch.object(
+                monitor_field, "fetch_github_issues", return_value=([], [])
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            (pathlib.Path(tmp) / "2026-12-24.seen").write_text(
+                "http://arxiv.org/abs/2612.35218v1\n"
+                "https://doi.org/10.48550/arXiv.2612.99999\n",
+                encoding="utf-8",
+            )
+            out = pathlib.Path(tmp) / "digest.md"
+            argv = ["--seen-dir", tmp, "--out", str(out), "--strict"]
+            self.assertEqual(monitor_field.main(argv), 0)
+            papers_text = (pathlib.Path(tmp) / "digest-papers.md").read_text()
+            self.assertNotIn("Legacy Paper", papers_text)
+
 
 if __name__ == "__main__":
     unittest.main()
