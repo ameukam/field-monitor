@@ -1,0 +1,72 @@
+name: Field & Upstream Monitor
+
+on:
+  schedule:
+    # Weekly Monday 08:00 UTC
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Lookback window in days"
+        required: false
+        default: "14"
+      max_per_source:
+        description: "Max entries per source"
+        required: false
+        default: "15"
+      open_issue:
+        description: "Open a GitHub Issue with the digest"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s . -p "monitor_field_test.py" -v
+
+      - name: Generate field digest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DAYS: ${{ github.event.inputs.days || '14' }}
+          MAX_PER_SOURCE: ${{ github.event.inputs.max_per_source || '15' }}
+        run: |
+          python3 ./monitor_field.py \
+            --days "${DAYS}" \
+            --max-per-source "${MAX_PER_SOURCE}" \
+            --strict \
+            --out digest.md
+          cat digest.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: field-digest-${{ github.run_id }}
+          path: digest.md
+          retention-days: 90
+
+      - name: Publish digest issue
+        if: github.event_name == 'schedule' || inputs.open_issue == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DATE="$(date -u +%Y-%m-%d)"
+          gh label create "digest" --color "0E8A16" --description "Automated field monitor digest" --force
+          gh issue create \
+            --title "Field Monitor Digest (${DATE})" \
+            --label "digest" \
+            --body-file digest.md
