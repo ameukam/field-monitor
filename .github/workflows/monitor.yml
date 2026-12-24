@@ -14,15 +14,15 @@ on:
         description: "Max entries per source"
         required: false
         default: "15"
-      open_issue:
-        description: "Open a GitHub Issue with the digest"
+      open_pr:
+        description: "Open a pull request with the digest for review"
         type: boolean
         required: false
         default: true
 
 permissions:
-  contents: read
-  issues: write
+  contents: write
+  pull-requests: write
 
 jobs:
   digest:
@@ -31,13 +31,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Run unit tests
-        run: python3 -m unittest discover -s . -p "monitor_field_test.py" -v
+        run: uv run --python 3.12 -m unittest -v monitor_field_test
 
       - name: Generate field digest
         env:
@@ -45,28 +43,36 @@ jobs:
           DAYS: ${{ github.event.inputs.days || '14' }}
           MAX_PER_SOURCE: ${{ github.event.inputs.max_per_source || '15' }}
         run: |
-          python3 ./monitor_field.py \
+          DATE="$(date -u +%Y-%m-%d)"
+          echo "DATE=${DATE}" >> "${GITHUB_ENV}"
+          uv run ./monitor_field.py \
             --days "${DAYS}" \
             --max-per-source "${MAX_PER_SOURCE}" \
+            --seen-dir digests \
             --strict \
-            --out digest.md
-          cat digest.md >> "${GITHUB_STEP_SUMMARY}"
+            --out "digests/${DATE}.md"
+          cat "digests/${DATE}.md" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload digest artifact
         uses: actions/upload-artifact@v4
         with:
           name: field-digest-${{ github.run_id }}
-          path: digest.md
+          path: digests/${{ env.DATE }}.md
           retention-days: 90
 
-      - name: Publish digest issue
-        if: github.event_name == 'schedule' || inputs.open_issue == true
+      - name: Open digest pull request
+        if: github.event_name == 'schedule' || inputs.open_pr == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          DATE="$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "digest/${DATE}"
+          git add digests
+          git commit -m "digest: ${DATE}"
+          git push origin "digest/${DATE}"
           gh label create "digest" --color "0E8A16" --description "Automated field monitor digest" --force
-          gh issue create \
+          gh pr create \
             --title "Field Monitor Digest (${DATE})" \
             --label "digest" \
-            --body-file digest.md
+            --body "Review \`digests/${DATE}.md\`: delete the lines you reject, add anything missing, then merge to keep the rest. Leave \`digests/*.seen\` untouched: it lists every URL in this digest so that rejected lines do not come back. Closing without merging puts everything still inside the lookback window into the next digest."

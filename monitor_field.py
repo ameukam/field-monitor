@@ -1,17 +1,25 @@
-#!/usr/bin/env python3
-"""Monthly prior-art and upstream-drift watcher for the out-of-tree Node API paper.
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Prior-art and upstream-drift watcher for the out-of-tree Node API paper and 2027 OSS work.
 
-Queries four public sources (no API keys required; optional GITHUB_TOKEN raises
-GitHub's rate limit) and prints a Markdown digest covering the last --days days:
-  1. arXiv (cs.CR, cs.DC, cs.OS, cs.SE)
+Queries five public sources concurrently (no API keys required; optional
+GITHUB_TOKEN raises GitHub's rate limit) and prints a Markdown digest covering
+the last --days days:
+  1. arXiv (cs.CR, cs.DC, cs.OS, cs.SE, cs.NI, cs.PF, cs.LO)
   2. OpenAlex scholarly works
-  3. Upstream GitHub commits on the exact Kubernetes / cel-go / KEP paths cited
-  4. Kubernetes Official CVE JSON feed
+  3. Upstream GitHub commits on watched repositories and paths
+  4. Upstream GitHub releases of watched projects
+  5. Kubernetes Official CVE JSON feed
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Collection, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -25,17 +33,26 @@ import xml.etree.ElementTree as ET
 
 USER_AGENT = "extnode-field-monitor/1.0 (mailto:research@example.invalid)"
 TIMEOUT_SEC = 20
+# GitHub asks clients to keep concurrency low to stay clear of secondary rate limits.
+MAX_WORKERS = 8
 
 ARXIV_QUERY = (
-    "(cat:cs.CR OR cat:cs.DC OR cat:cs.OS OR cat:cs.SE) AND "
-    'all:kubernetes AND (all:admission OR all:"server-side apply" OR '
-    'all:crd OR all:apiserver OR all:"control plane" OR '
-    "all:sandbox OR all:microvm)"
+    "(cat:cs.CR OR cat:cs.DC OR cat:cs.OS OR cat:cs.SE OR cat:cs.NI OR "
+    "cat:cs.PF OR cat:cs.LO) AND ("
+    '(all:kubernetes AND (all:admission OR all:"server-side apply" OR '
+    'all:crd OR all:apiserver OR all:"control plane" OR all:sandbox OR '
+    "all:controller OR all:operator OR all:scheduler OR all:etcd)) OR "
+    'all:microvm OR all:firecracker OR all:"kata containers" OR all:kubevirt OR '
+    'all:"TLA+" OR (all:"model checking" AND all:"distributed systems"))'
 )
 
 OPENALEX_QUERIES = [
     "kubernetes admission server-side apply apiserver",
     "kubernetes microvm sandbox isolation control plane",
+    "microvm firecracker kata containers memory accounting colocation",
+    "kubernetes controller operator reliability verification model checking",
+    "TLA+ specification model checking distributed protocol implementation",
+    "kubernetes cluster manager scalability serverless scheduling",
 ]
 
 GITHUB_WATCH_PATHS: list[tuple[str, str, str]] = [
@@ -89,6 +106,70 @@ GITHUB_WATCH_PATHS: list[tuple[str, str, str]] = [
         "keps/sig-node",
         "SIG Node KEPs (KEP-5683, userns, sandboxes)",
     ),
+    (
+        "kubernetes/enhancements",
+        "keps/sig-apps/4443-configurable-pod-failure-policy-reasons",
+        "KEP-4443 pod failure policy reasons (Beta graduation)",
+    ),
+    (
+        "kubernetes/kubernetes",
+        "pkg/controller/job",
+        "Job controller (KEP-4443 implementation)",
+    ),
+    (
+        "kubernetes/kubernetes",
+        "pkg/controller/endpointslice",
+        "EndpointSlice controller (reconciliation verification subject)",
+    ),
+    (
+        "kubernetes/kubernetes",
+        "staging/src/k8s.io/endpointslice",
+        "EndpointSlice reconciler library",
+    ),
+    (
+        "kubernetes/kubernetes",
+        "pkg/kubelet/lifecycle",
+        "kubelet pod admission handlers (shared node admission)",
+    ),
+    ("kubernetes/kops", "upup/pkg/fi/cloudup/gce", "kOps GCE cloudup tasks"),
+    ("kubernetes/kops", "pkg/model/gcemodel", "kOps GCE model"),
+    (
+        "kubernetes-sigs/gateway-api",
+        "conformance",
+        "Gateway API conformance suite (out-of-tree API contract model)",
+    ),
+    (
+        "kubernetes-sigs/controller-runtime",
+        "pkg/envtest",
+        "envtest (controller integration test harness)",
+    ),
+    # An empty path watches the whole repository.
+    ("kubernetes/registry.k8s.io", "", "registry.k8s.io"),
+    (
+        "gke-labs/gateway-api-reference-implementation",
+        "",
+        "Gateway API reference implementation (HTTPRedirect)",
+    ),
+    ("sieve-project/sieve", "", "Sieve controller testing (prior art)"),
+    ("tgoodwin/kamera", "", "Kamera controller verification (prior art)"),
+    ("anvil-verifier/anvil", "", "Anvil verified controllers (prior art)"),
+    ("ai-on-gke/agent-infra-benchmarking", "", "Agent sandbox benchmarking"),
+]
+
+GITHUB_WATCH_RELEASES: list[tuple[str, str]] = [
+    ("kubernetes/kubernetes", "Kubernetes"),
+    ("kubernetes/kops", "kOps"),
+    ("kubernetes-sigs/agent-sandbox", "agent-sandbox"),
+    ("kubernetes-sigs/gateway-api", "Gateway API"),
+    ("kubernetes-sigs/karpenter", "Karpenter"),
+    ("kubernetes-sigs/crdify", "crdify (CRD compatibility checks)"),
+    ("kata-containers/kata-containers", "Kata Containers"),
+    ("firecracker-microvm/firecracker", "Firecracker"),
+    ("cloud-hypervisor/cloud-hypervisor", "Cloud Hypervisor"),
+    ("kubevirt/kubevirt", "KubeVirt"),
+    ("containerd/containerd", "containerd"),
+    ("etcd-io/etcd", "etcd"),
+    ("tlaplus/tlaplus", "TLA+ tools"),
 ]
 
 K8S_CVE_FEED_URL = (
@@ -215,7 +296,8 @@ def parse_openalex_json(payload: dict, cutoff: datetime) -> list[Item]:
 def fetch_openalex(cutoff: datetime, limit: int) -> list[Item]:
     seen: dict[str, Item] = {}
     from_date = cutoff.strftime("%Y-%m-%d")
-    for q in OPENALEX_QUERIES:
+
+    def search(q: str) -> list[Item]:
         params = urllib.parse.urlencode(
             {
                 "search": q,
@@ -225,10 +307,12 @@ def fetch_openalex(cutoff: datetime, limit: int) -> list[Item]:
             }
         )
         data = json.loads(http_get(f"https://api.openalex.org/works?{params}"))
-        for item in parse_openalex_json(data, cutoff):
-            key = item.title.lower()
-            if key not in seen:
-                seen[key] = item
+        return parse_openalex_json(data, cutoff)
+
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        for found in pool.map(search, OPENALEX_QUERIES):
+            for item in found:
+                seen.setdefault(item.title.lower(), item)
     items = sorted(seen.values(), key=lambda x: x.date, reverse=True)
     return items[:limit]
 
@@ -257,31 +341,74 @@ def parse_github_commits(
     return out
 
 
-def fetch_github(cutoff: datetime, limit: int) -> tuple[list[Item], list[str]]:
+def parse_github_releases(
+    releases: list[dict], repo: str, label: str, cutoff: datetime
+) -> list[Item]:
+    out: list[Item] = []
+    for r in releases:
+        pub = r.get("published_at") or ""
+        if not pub:
+            continue
+        dt = parse_iso_utc(pub)
+        if dt < cutoff:
+            continue
+        tag = r.get("tag_name") or ""
+        out.append(
+            Item(
+                date=dt.strftime("%Y-%m-%d"),
+                title=f"{repo} {tag}",
+                url=r.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}",
+                detail=f"{label}, pre-release" if r.get("prerelease") else label,
+            )
+        )
+    return out
+
+
+def github_json(endpoint: str, params: dict[str, str]) -> list[dict]:
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
-    items: list[Item] = []
-    errors: list[str] = []
-    for repo, path, label in GITHUB_WATCH_PATHS:
-        params = urllib.parse.urlencode(
-            {"path": path, "since": since, "per_page": "5"}
-        )
-        url = f"https://api.github.com/repos/{repo}/commits?{params}"
+    url = f"https://api.github.com/repos/{endpoint}?{urllib.parse.urlencode(params)}"
+    return json.loads(http_get(url, headers=headers))
+
+
+def fetch_watches(
+    watches: Sequence[tuple[str, ...]], fetch_one: Callable[..., list[Item]]
+) -> tuple[list[Item], list[str]]:
+    """Fetch every watch concurrently; a failing watch becomes an error line."""
+
+    def guarded(watch: tuple[str, ...]) -> tuple[list[Item], str]:
         try:
-            data = json.loads(http_get(url, headers=headers))
-            if isinstance(data, list):
-                items.extend(parse_github_commits(data, repo, label))
-        except urllib.error.HTTPError as exc:
-            errors.append(f"{repo}:{path} -> HTTP {exc.code} {exc.reason}")
-            if exc.code == 403:
-                break
+            return fetch_one(*watch), ""
         except Exception as exc:
-            errors.append(f"{repo}:{path} -> {exc}")
+            return [], f"{':'.join(watch[:-1])} -> {exc}"
+
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        results = list(pool.map(guarded, watches))
+    items = [it for found, _ in results for it in found]
     items.sort(key=lambda x: x.date, reverse=True)
-    return items[:limit], errors
+    return items, [err for _, err in results if err]
+
+
+def fetch_github_commits(cutoff: datetime) -> tuple[list[Item], list[str]]:
+    since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def commits(repo: str, path: str, label: str) -> list[Item]:
+        params = {"since": since, "per_page": "5"}
+        if path:
+            params["path"] = path
+        return parse_github_commits(github_json(f"{repo}/commits", params), repo, label)
+
+    return fetch_watches(GITHUB_WATCH_PATHS, commits)
+
+
+def fetch_github_releases(cutoff: datetime) -> tuple[list[Item], list[str]]:
+    def releases(repo: str, label: str) -> list[Item]:
+        data = github_json(f"{repo}/releases", {"per_page": "10"})
+        return parse_github_releases(data, repo, label, cutoff)
+
+    return fetch_watches(GITHUB_WATCH_RELEASES, releases)
 
 
 def parse_k8s_cves(payload: dict, cutoff: datetime) -> list[Item]:
@@ -330,7 +457,10 @@ def render_section(heading: str, items: list[Item], errors: list[str] | None = N
     return "\n".join(lines)
 
 
-def build_report(days: int, limit: int) -> tuple[str, int]:
+def build_report(
+    days: int, limit: int, seen: Collection[str] = ()
+) -> tuple[str, list[str], int, int]:
+    """Return the digest, its item URLs, failed source count and source count."""
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     header = (
@@ -339,16 +469,23 @@ def build_report(days: int, limit: int) -> tuple[str, int]:
         f"- **Window:** last {days} days (since {cutoff.strftime('%Y-%m-%d')})\n\n"
     )
     sections: list[str] = [header]
+    urls: list[str] = []
     source_failures = 0
 
-    for name, fn in [
-        ("1. arXiv Preprints (cs.CR / cs.DC / cs.OS / cs.SE)", lambda: (fetch_arxiv(cutoff, limit), [])),
+    sources = [
+        ("1. arXiv Preprints", lambda: (fetch_arxiv(cutoff, limit), [])),
         ("2. OpenAlex Scholarly Works", lambda: (fetch_openalex(cutoff, limit), [])),
-        ("3. Upstream GitHub Commits (Cited v1.38 / cel-go / KEP Paths)", lambda: fetch_github(cutoff, limit)),
-        ("4. Kubernetes Official CVE Feed", lambda: (fetch_k8s_cves(cutoff, limit), [])),
-    ]:
+        ("3. Upstream GitHub Commits (Watched Paths)", lambda: fetch_github_commits(cutoff)),
+        ("4. Upstream GitHub Releases", lambda: fetch_github_releases(cutoff)),
+        ("5. Kubernetes Official CVE Feed", lambda: (fetch_k8s_cves(cutoff, limit), [])),
+    ]
+    with ThreadPoolExecutor(len(sources)) as pool:
+        futures = [pool.submit(fn) for _, fn in sources]
+    for (name, _), future in zip(sources, futures):
         try:
-            items, errs = fn()
+            items, errs = future.result()
+            items = [it for it in items if it.url not in seen]
+            urls.extend(it.url for it in items if it.url)
             if errs:
                 source_failures += 1
             sections.append(render_section(name, items, errs))
@@ -356,12 +493,12 @@ def build_report(days: int, limit: int) -> tuple[str, int]:
             source_failures += 1
             sections.append(render_section(name, [], [str(exc)]))
 
-    return "\n".join(sections), source_failures
+    return "\n".join(sections), urls, source_failures, len(sources)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Monitor arXiv, OpenAlex, upstream Kubernetes/cel-go paths, and K8s CVEs."
+        description="Monitor arXiv, OpenAlex, upstream GitHub commits and releases, and K8s CVEs."
     )
     parser.add_argument(
         "--days", type=int, default=30, help="Lookback window in days (default: 30)"
@@ -370,7 +507,15 @@ def main(argv: list[str] | None = None) -> int:
         "--max-per-source",
         type=int,
         default=15,
-        help="Maximum entries per source (default: 15)",
+        help="Maximum entries per source (default: 15); GitHub sources instead "
+        "keep up to 5 commits per watched path and every release in the window",
+    )
+    parser.add_argument(
+        "--seen-dir",
+        type=Path,
+        default=None,
+        help="Skip URLs listed in this directory's *.seen files and record "
+        "this run's URLs in <date>.seen",
     )
     parser.add_argument(
         "--out", type=Path, default=None, help="Optional output Markdown file path"
@@ -386,7 +531,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_per_source < 1:
         parser.error("--max-per-source must be >= 1")
 
-    report, failures = build_report(args.days, args.max_per_source)
+    seen: set[str] = set()
+    if args.seen_dir is not None:
+        args.seen_dir.mkdir(parents=True, exist_ok=True)
+        for path in args.seen_dir.glob("*.seen"):
+            seen.update(path.read_text(encoding="utf-8").split())
+    report, urls, failures, total = build_report(args.days, args.max_per_source, seen)
+    if args.seen_dir is not None:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        # Append: a second run on the same day must not forget the first run's URLs.
+        with (args.seen_dir / f"{stamp}.seen").open("a", encoding="utf-8") as f:
+            f.writelines(f"{url}\n" for url in urls)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(report, encoding="utf-8")
@@ -396,7 +551,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.strict and failures > 0:
         return 1
-    return 0 if failures < 4 else 1
+    return 0 if failures < total else 1
 
 
 if __name__ == "__main__":

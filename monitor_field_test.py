@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import contextlib
+import io
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import monitor_field as mf
 
@@ -102,6 +107,65 @@ class MonitorFieldTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].date, "2026-12-19")
         self.assertIn("CVE-2026-99999", items[0].title)
+
+    def test_parse_github_releases_filters_window_and_flags_prerelease(self) -> None:
+        releases = [
+            {
+                "tag_name": "v1.39.0-beta.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "html_url": "https://github.com/kubernetes/kubernetes/releases/tag/v1.39.0-beta.0",
+                "prerelease": True,
+            },
+            {"tag_name": "v1.38.0", "published_at": "2026-11-16T10:00:00Z"},
+        ]
+        items = mf.parse_github_releases(
+            releases, "kubernetes/kubernetes", "Kubernetes", self.cutoff
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].title, "kubernetes/kubernetes v1.39.0-beta.0")
+        self.assertEqual(items[0].detail, "Kubernetes, pre-release")
+
+    def test_fetch_watches_keeps_items_when_one_watch_fails(self) -> None:
+        def fetch_one(repo: str, label: str) -> list[mf.Item]:
+            if repo == "gone/repo":
+                raise OSError("HTTP Error 404: Not Found")
+            return [mf.Item(date="2026-12-18", title=repo, url=f"https://x/{repo}")]
+
+        items, errors = mf.fetch_watches(
+            [("ok/repo", "a"), ("gone/repo", "b"), ("ok/other", "c")], fetch_one
+        )
+        self.assertEqual([it.title for it in items], ["ok/repo", "ok/other"])
+        self.assertEqual(errors, ["gone/repo -> HTTP Error 404: Not Found"])
+
+    def test_seen_dir_suppresses_urls_from_earlier_runs(self) -> None:
+        paper = mf.Item(date="2026-12-20", title="Paper", url="https://arxiv.org/abs/1")
+        commit = mf.Item(date="2026-12-21", title="Commit", url="https://github.com/c/1")
+        none = mock.Mock(return_value=[])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(mf, "fetch_arxiv", return_value=[paper]),
+            mock.patch.object(mf, "fetch_openalex", none),
+            mock.patch.object(mf, "fetch_k8s_cves", none),
+            mock.patch.object(mf, "fetch_github_releases", return_value=([], [])),
+            mock.patch.object(mf, "fetch_github_commits") as commits,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            out = Path(tmp) / "digest.md"
+            argv = ["--seen-dir", tmp, "--out", str(out), "--strict"]
+            commits.return_value = ([], [])
+            self.assertEqual(mf.main(argv), 0)
+            self.assertIn("[Paper](https://arxiv.org/abs/1)", out.read_text())
+
+            commits.return_value = ([commit], [])
+            self.assertEqual(mf.main(argv), 0)
+            second = out.read_text()
+            self.assertNotIn("Paper", second)
+            self.assertIn("[Commit](https://github.com/c/1)", second)
+            (seen_file,) = Path(tmp).glob("*.seen")
+            self.assertEqual(
+                seen_file.read_text().split(),
+                ["https://arxiv.org/abs/1", "https://github.com/c/1"],
+            )
 
 
 if __name__ == "__main__":
