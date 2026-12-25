@@ -158,6 +158,46 @@ class MonitorFieldTests(unittest.TestCase):
             ),
             "https://github.com/kubernetes/enhancements/pull/6570",
         )
+        comment_url = (
+            "https://github.com/kubernetes/enhancements/issues/4443"
+            "#issuecomment-7534008083"
+        )
+        self.assertEqual(
+            monitor_field.canonical_url(comment_url), comment_url
+        )
+
+    def test_parse_github_comments_filters_window_and_truncates(self) -> None:
+        long_line = "x" * 150
+        comments = [
+            {
+                "created_at": "2026-12-20T10:00:00Z",
+                "user": {"login": "alice"},
+                "body": f"\n\n{long_line}\nsecond line",
+                "html_url": (
+                    "https://github.com/kubernetes/enhancements/issues/4443"
+                    "#issuecomment-1"
+                ),
+            },
+            {
+                "created_at": "2026-11-01T10:00:00Z",
+                "user": {"login": "bob"},
+                "body": "too old",
+                "html_url": (
+                    "https://github.com/kubernetes/enhancements/issues/4443"
+                    "#issuecomment-0"
+                ),
+            },
+        ]
+        items = monitor_field.parse_github_comments(
+            comments, "kubernetes/enhancements", 4443, "KEP-4443", self.cutoff
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].date, "2026-12-20")
+        self.assertTrue(
+            items[0].title.startswith("kubernetes/enhancements#4443 (@alice): ")
+        )
+        self.assertTrue(items[0].title.endswith("..."))
+        self.assertEqual(items[0].detail, "Comment, KEP-4443")
 
     def test_fetch_watches_isolates_errors_and_deduplicates_urls(self) -> None:
         shared = monitor_field.Item(
@@ -261,6 +301,11 @@ class MonitorFieldTests(unittest.TestCase):
             ),
             mock.patch.object(
                 monitor_field,
+                "fetch_github_thread_comments",
+                return_value=([], []),
+            ),
+            mock.patch.object(
+                monitor_field,
                 "fetch_github_issues",
                 return_value=([cve_as_issue, other_issue, other_issue], []),
             ),
@@ -327,6 +372,11 @@ class MonitorFieldTests(unittest.TestCase):
                 monitor_field, "fetch_openalex", return_value=([], [])
             ),
             mock.patch.object(monitor_field, "fetch_k8s_cves", return_value=[]),
+            mock.patch.object(
+                monitor_field,
+                "fetch_github_thread_comments",
+                return_value=([], []),
+            ),
             mock.patch.object(
                 monitor_field, "fetch_github_issues", return_value=([], [])
             ),

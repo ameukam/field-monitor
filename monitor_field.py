@@ -50,6 +50,8 @@ _ARXIV_ID_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_COMMENT_FRAGMENT_RE = re.compile(r"^(?:issuecomment|discussion_r)-\d+$")
+_COMMENT_SNIPPET_MAX = 120
 
 ARXIV_QUERY = (
     "(cat:cs.CR OR cat:cs.DC OR cat:cs.OS OR cat:cs.SE OR cat:cs.NI OR "
@@ -152,6 +154,16 @@ GITHUB_WATCH_ISSUES: tuple[tuple[str, str, str], ...] = (
     ("ai-on-gke/agent-infra-benchmarking", "", "Agent sandbox benchmarking"),
 )
 
+# (repository, issue_number, label) for tracking new comments on pinned threads.
+GITHUB_WATCH_THREADS: tuple[tuple[str, int, str], ...] = (
+    ("kubernetes/enhancements", 4443, "KEP-4443 Beta graduation"),
+    (
+        "kubernetes-sigs/agent-sandbox",
+        1650,
+        "agent-sandbox MicroVM contract",
+    ),
+)
+
 K8S_CVE_FEED_URL = (
     "https://kubernetes.io/docs/reference/issues-security/"
     "official-cve-feed/index.json"
@@ -189,7 +201,12 @@ def canonical_url(url: str) -> str:
         scheme = "https"
         netloc = "doi.org"
         path = path.lower()
-    return urllib.parse.urlunsplit((scheme, netloc, path, parts.query, ""))
+    fragment = (
+        parts.fragment if _COMMENT_FRAGMENT_RE.match(parts.fragment) else ""
+    )
+    return urllib.parse.urlunsplit(
+        (scheme, netloc, path, parts.query, fragment)
+    )
 
 
 def _normalize_title(title: str) -> str:
@@ -368,6 +385,8 @@ def fetch_watches[T](
     watches: Sequence[T],
     fetch_one: Callable[[T], list[Item]],
     describe: Callable[[T], str],
+    *,
+    max_workers: int = MAX_WORKERS,
 ) -> tuple[list[Item], list[str]]:
     """Fetch watches concurrently, isolating errors and deduplicating URLs."""
 
@@ -377,7 +396,7 @@ def fetch_watches[T](
         except _FETCH_ERRORS as exc:
             return [], f"{describe(watch)} -> {exc}"
 
-    with futures.ThreadPoolExecutor(MAX_WORKERS) as pool:
+    with futures.ThreadPoolExecutor(max_workers) as pool:
         results = list(pool.map(guarded, watches))
 
     deduped: list[Item] = []
@@ -405,14 +424,16 @@ def fetch_openalex(
             {
                 "search": query,
                 "filter": f"from_publication_date:{from_date}",
-                "sort": "publication_date:desc",
+                "sort": "relevance_score:desc",
                 "per-page": str(limit),
             }
         )
         data = json.loads(http_get(f"https://api.openalex.org/works?{params}"))
         return parse_openalex_json(data, cutoff)
 
-    items, errors = fetch_watches(OPENALEX_QUERIES, search, lambda q: q)
+    items, errors = fetch_watches(
+        OPENALEX_QUERIES, search, lambda q: q, max_workers=2
+    )
     unique_by_title: list[Item] = []
     seen_titles: set[str] = set()
     for item in items:
@@ -443,18 +464,15 @@ def parse_github_issues(
     return items
 
 
-def github_json(
-    endpoint: str, params: Mapping[str, str]
-) -> dict[str, Any]:
-    """Call a GitHub REST endpoint and return the parsed JSON object."""
+def github_json(endpoint: str, params: Mapping[str, str]) -> Any:
+    """Call a GitHub REST endpoint and return the parsed JSON payload."""
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     query = urllib.parse.urlencode(params)
     url = f"https://api.github.com/{endpoint}?{query}"
-    payload: dict[str, Any] = json.loads(http_get(url, headers=headers))
-    return payload
+    return json.loads(http_get(url, headers=headers))
 
 
 def fetch_github_issues(
@@ -481,6 +499,61 @@ def fetch_github_issues(
         return f"{repo}:{terms}" if terms else repo
 
     return fetch_watches(GITHUB_WATCH_ISSUES, search, describe)
+
+
+def parse_github_comments(
+    comments: Sequence[Mapping[str, Any]],
+    repo: str,
+    number: int,
+    label: str,
+    cutoff: datetime.datetime,
+) -> list[Item]:
+    """Parse GitHub issue comments and keep those created on or after cutoff."""
+    items: list[Item] = []
+    for comment in comments:
+        created_at = parse_iso_utc(comment["created_at"])
+        if created_at < cutoff:
+            continue
+        author = (comment.get("user") or {}).get("login") or "unknown"
+        lines = [
+            line.strip()
+            for line in (comment.get("body") or "").splitlines()
+            if line.strip()
+        ]
+        snippet = " ".join(lines[0].split()) if lines else "(no text)"
+        if len(snippet) > _COMMENT_SNIPPET_MAX:
+            snippet = snippet[: _COMMENT_SNIPPET_MAX - 3].rstrip() + "..."
+        items.append(
+            Item(
+                date=created_at.strftime("%Y-%m-%d"),
+                title=f"{repo}#{number} (@{author}): {snippet}",
+                url=comment["html_url"],
+                detail=f"Comment, {label}",
+            )
+        )
+    items.sort(key=lambda item: item.date, reverse=True)
+    return items
+
+
+def fetch_github_thread_comments(
+    cutoff: datetime.datetime,
+) -> tuple[list[Item], list[str]]:
+    """Fetch new comments on pinned GitHub threads in GITHUB_WATCH_THREADS."""
+    since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def fetch_thread(watch: tuple[str, int, str]) -> list[Item]:
+        repo, number, label = watch
+        data = github_json(
+            f"repos/{repo}/issues/{number}/comments",
+            {"since": since, "per_page": "100"},
+        )
+        return parse_github_comments(data, repo, number, label, cutoff)[:10]
+
+    def describe(watch: tuple[str, int, str]) -> str:
+        repo, number, _ = watch
+        return f"{repo}#{number}"
+
+    return fetch_watches(GITHUB_WATCH_THREADS, fetch_thread, describe)
 
 
 def parse_k8s_cves(
@@ -585,6 +658,11 @@ def build_report(
             "",
             "Kubernetes Official CVE Feed",
             lambda: (fetch_k8s_cves(cutoff, limit), []),
+        ),
+        (
+            "",
+            "Watched GitHub Thread Comments",
+            lambda: fetch_github_thread_comments(cutoff),
         ),
         (
             "",
