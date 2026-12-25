@@ -65,32 +65,6 @@ class MonitorFieldTests(unittest.TestCase):
         self.assertEqual(items[0].url, "https://arxiv.org/abs/2612.00001v1")
         self.assertIn("Alice Example, Bob Example", items[0].detail)
 
-    def test_parse_openalex_filters_window(self) -> None:
-        payload = {
-            "results": [
-                {
-                    "display_name": "Sandbox Isolation on K8s",
-                    "publication_date": "2026-12-10",
-                    "doi": "https://doi.org/10.1145/example",
-                    "primary_location": {
-                        "source": {"display_name": "USENIX"}
-                    },
-                    "authorships": [
-                        {"author": {"display_name": "Jane Doe"}}
-                    ],
-                },
-                {
-                    "display_name": "Too Old",
-                    "publication_date": "2026-11-15",
-                    "id": "https://openalex.org/W1",
-                },
-            ]
-        }
-        items = monitor_field.parse_openalex_json(payload, self.cutoff)
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].title, "Sandbox Isolation on K8s")
-        self.assertEqual(items[0].detail, "Jane Doe | USENIX")
-
     def test_parse_github_issues_tells_pull_requests_from_issues(self) -> None:
         payload = {
             "items": [
@@ -260,12 +234,12 @@ class MonitorFieldTests(unittest.TestCase):
             title="AgentENV: Scaling Environments",
             url="https://arxiv.org/abs/2612.35218v1",
         )
-        openalex_same_arxiv = monitor_field.Item(
+        arxiv_same_doi = monitor_field.Item(
             date="2026-12-21",
             title="AgentENV: Scaling Environments",
             url="https://doi.org/10.48550/arxiv.2612.35218",
         )
-        openalex_same_title = monitor_field.Item(
+        arxiv_same_title = monitor_field.Item(
             date="2026-12-21",
             title="AgentENV: Scaling Environments.",
             url="https://doi.org/10.1145/different-doi",
@@ -289,12 +263,9 @@ class MonitorFieldTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
-                monitor_field, "fetch_arxiv", return_value=[arxiv_paper]
-            ),
-            mock.patch.object(
                 monitor_field,
-                "fetch_openalex",
-                return_value=([openalex_same_arxiv, openalex_same_title], []),
+                "fetch_arxiv",
+                return_value=[arxiv_paper, arxiv_same_doi, arxiv_same_title],
             ),
             mock.patch.object(
                 monitor_field, "fetch_k8s_cves", return_value=[cve]
@@ -367,9 +338,6 @@ class MonitorFieldTests(unittest.TestCase):
                 monitor_field,
                 "fetch_arxiv",
                 return_value=[v2_from_v1, abs_from_doi],
-            ),
-            mock.patch.object(
-                monitor_field, "fetch_openalex", return_value=([], [])
             ),
             mock.patch.object(monitor_field, "fetch_k8s_cves", return_value=[]),
             mock.patch.object(
