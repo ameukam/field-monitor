@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # No dependencies to cache.
+          enable-cache: false
+
+      - name: Run unit tests
+        run: uv run --python 3.12 -m unittest -v monitor_field_test
+
+      - name: Lint with ruff
+        run: |
+          uvx ruff check \
+            --line-length 80 \
+            --select E,W,F,I,D,B,UP,SIM,PL \
+            --ignore D102,PLR0913,PLR2004 \
+            --config 'lint.pydocstyle.convention="google"' \
+            --config 'lint.isort.force-sort-within-sections=true' \
+            --config 'lint.isort.order-by-type=false' \
+            monitor_field.py monitor_field_test.py
+
+      - name: Type-check with mypy
+        run: uvx mypy --strict --python-version 3.12 monitor_field.py monitor_field_test.py
