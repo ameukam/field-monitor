@@ -9,8 +9,8 @@ Queries four public sources concurrently (no API keys required, though GitHub's
 search API allows 10 requests/min without GITHUB_TOKEN and 30/min with it) and
 renders Markdown digests covering the last --days days:
   1. arXiv (cs.CR, cs.DC, cs.OS, cs.SE, cs.NI, cs.PF, cs.LO)
-  2. OpenAlex scholarly works
-  3. Kubernetes Official CVE JSON feed
+  2. Kubernetes Official CVE JSON feed
+  3. New comments on pinned GitHub threads
   4. New upstream GitHub issues and pull requests matching watched searches
 """
 
@@ -62,15 +62,6 @@ ARXIV_QUERY = (
     'all:microvm OR all:firecracker OR all:"kata containers" OR '
     'all:kubevirt OR all:"TLA+" OR '
     '(all:"model checking" AND all:"distributed systems"))'
-)
-
-OPENALEX_QUERIES: tuple[str, ...] = (
-    "kubernetes admission server-side apply apiserver",
-    "kubernetes microvm sandbox isolation control plane",
-    "microvm firecracker kata containers memory accounting colocation",
-    "kubernetes controller operator reliability verification model checking",
-    "TLA+ specification model checking distributed protocol implementation",
-    "kubernetes cluster manager scalability serverless scheduling",
 )
 
 # (repository, extra GitHub search terms or "" for the whole repository, label).
@@ -337,56 +328,10 @@ def fetch_arxiv(cutoff: datetime.datetime, limit: int) -> list[Item]:
     return parse_arxiv_xml(raw, cutoff)[:limit]
 
 
-def parse_openalex_json(
-    payload: Mapping[str, Any], cutoff: datetime.datetime
-) -> list[Item]:
-    """Parse an OpenAlex works payload and keep works on or after cutoff."""
-    items: list[Item] = []
-    for work in payload.get("results", []):
-        pub_raw = work.get("publication_date") or ""
-        if not pub_raw:
-            continue
-        published_at = parse_iso_utc(pub_raw)
-        if published_at < cutoff:
-            continue
-        title = " ".join((work.get("display_name") or "").split())
-        if not title:
-            continue
-        primary = work.get("primary_location") or {}
-        url = (
-            work.get("doi")
-            or primary.get("landing_page_url")
-            or work.get("id")
-            or ""
-        )
-        source = (primary.get("source") or {}).get("display_name") or ""
-        authorships = work.get("authorships", [])
-        authors = [
-            name
-            for entry in authorships[:3]
-            if (name := (entry.get("author") or {}).get("display_name") or "")
-        ]
-        author_str = ", ".join(authors) + (
-            " et al." if len(authorships) > 3 else ""
-        )
-        detail = " | ".join(part for part in (author_str, source) if part)
-        items.append(
-            Item(
-                date=published_at.strftime("%Y-%m-%d"),
-                title=title,
-                url=url,
-                detail=detail,
-            )
-        )
-    return items
-
-
 def fetch_watches[T](
     watches: Sequence[T],
     fetch_one: Callable[[T], list[Item]],
     describe: Callable[[T], str],
-    *,
-    max_workers: int = MAX_WORKERS,
 ) -> tuple[list[Item], list[str]]:
     """Fetch watches concurrently, isolating errors and deduplicating URLs."""
 
@@ -396,7 +341,7 @@ def fetch_watches[T](
         except _FETCH_ERRORS as exc:
             return [], f"{describe(watch)} -> {exc}"
 
-    with futures.ThreadPoolExecutor(max_workers) as pool:
+    with futures.ThreadPoolExecutor(MAX_WORKERS) as pool:
         results = list(pool.map(guarded, watches))
 
     deduped: list[Item] = []
@@ -411,38 +356,6 @@ def fetch_watches[T](
             deduped.append(item)
     deduped.sort(key=lambda item: item.date, reverse=True)
     return deduped, [err for _, err in results if err]
-
-
-def fetch_openalex(
-    cutoff: datetime.datetime, limit: int
-) -> tuple[list[Item], list[str]]:
-    """Fetch recent OpenAlex works across OPENALEX_QUERIES."""
-    from_date = cutoff.strftime("%Y-%m-%d")
-
-    def search(query: str) -> list[Item]:
-        params = urllib.parse.urlencode(
-            {
-                "search": query,
-                "filter": f"from_publication_date:{from_date}",
-                "sort": "relevance_score:desc",
-                "per-page": str(limit),
-            }
-        )
-        data = json.loads(http_get(f"https://api.openalex.org/works?{params}"))
-        return parse_openalex_json(data, cutoff)
-
-    items, errors = fetch_watches(
-        OPENALEX_QUERIES, search, lambda q: q, max_workers=2
-    )
-    unique_by_title: list[Item] = []
-    seen_titles: set[str] = set()
-    for item in items:
-        title_key = _normalize_title(item.title)
-        if title_key in seen_titles:
-            continue
-        seen_titles.add(title_key)
-        unique_by_title.append(item)
-    return unique_by_title[:limit], errors
 
 
 def parse_github_issues(
@@ -621,7 +534,7 @@ def build_report(
 
     Args:
         days: Lookback window in days.
-        limit: Maximum entries for arXiv, OpenAlex, and CVE sources.
+        limit: Maximum entries for arXiv and CVE sources.
         seen: Previously reviewed URLs (raw or canonical) to suppress.
 
     Returns:
@@ -644,16 +557,11 @@ def build_report(
     new_urls: list[str] = []
     source_failures = 0
 
-    # Order sets dedup priority: arXiv over OpenAlex; CVEs over GitHub issues.
+    # Order sets dedup priority: CVEs over GitHub threads and issues.
     sources: list[
         tuple[str, str, Callable[[], tuple[list[Item], list[str]]]]
     ] = [
         ("papers", "arXiv Preprints", lambda: (fetch_arxiv(cutoff, limit), [])),
-        (
-            "papers",
-            "OpenAlex Scholarly Works",
-            lambda: fetch_openalex(cutoff, limit),
-        ),
         (
             "",
             "Kubernetes Official CVE Feed",
@@ -716,8 +624,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     parser = argparse.ArgumentParser(
         description=(
-            "Monitor arXiv, OpenAlex, upstream GitHub issues and pull "
-            "requests, and K8s CVEs."
+            "Monitor arXiv, upstream GitHub issues, pull requests and thread "
+            "comments, and K8s CVEs."
         )
     )
     parser.add_argument(

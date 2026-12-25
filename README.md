@@ -1,6 +1,6 @@
 # field-monitor
 
-Stdlib-only monitor tracking new research papers, new upstream issues and pull requests matching watched searches (Kubernetes, `cel-go`, kOps, agent sandboxes, controller verification tools), and Kubernetes CVEs. Sources are fetched concurrently. Set `GITHUB_TOKEN`: GitHub's search API allows 10 requests a minute without it, fewer than the watch list needs.
+Stdlib-only monitor tracking new arXiv preprints, new comments on pinned GitHub threads, new upstream issues and pull requests matching watched searches (Kubernetes, `cel-go`, kOps, agent sandboxes, microVM runtimes, controller verification tools), and Kubernetes CVEs. Sources are fetched concurrently. Set `GITHUB_TOKEN`: GitHub's search API allows 10 requests a minute without it, fewer than the watch list needs.
 
 ## Local usage
 
